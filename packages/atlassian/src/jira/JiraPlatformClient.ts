@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { AtlassianClient } from "../http/AtlassianClient";
@@ -215,12 +215,11 @@ export class JiraPlatformClient {
     const usedNames = new Set<string>();
     const downloaded: DownloadedAttachment[] = [];
     for (const attachment of attachments) {
-      const id = getString(attachment.id);
-      if (!id) continue;
+      const id = getAttachmentId(attachment.id);
       const originalFilename = getString(attachment.filename) || `attachment-${id}`;
       const filename = uniqueFilename(sanitizeFilename(originalFilename), usedNames);
       const outputPath = resolve(join(outputDir, filename));
-      if (!outputPath.startsWith(`${outputDir}/`) && outputPath !== outputDir) {
+      if (outputPath === outputDir || dirname(outputPath) !== outputDir) {
         throw new Error(`Refusing to write attachment outside output directory: ${originalFilename}`);
       }
       const bytes = Buffer.from(await this.http.getBuffer(`/rest/api/3/attachment/content/${encodeURIComponent(id)}`, { signal: params.signal }));
@@ -244,8 +243,8 @@ export class JiraPlatformClient {
       const issue = asRecord(await this.getIssue({ issueIdOrKey: params.issueIdOrKey, fields: ["attachment"], signal: params.signal }));
       const attachments = asArray(asRecord(issue.fields).attachment);
       for (const attachment of attachments.map(asRecord)) {
-        const id = getString(attachment.id);
-        if (id) byId.set(id, attachment);
+        const id = getAttachmentId(attachment.id);
+        byId.set(id, attachment);
       }
     }
     for (const id of params.attachmentIds ?? []) {
@@ -270,6 +269,12 @@ function mergeCommentUpdate(update: Record<string, unknown> | undefined, comment
   const existing = asRecord(update);
   const comments = Array.isArray(existing.comment) ? existing.comment : [];
   return { ...existing, comment: [...comments, { add: { body: textOrAdfToAdf(comment) } }] };
+}
+
+function getAttachmentId(value: unknown): string {
+  if (typeof value === "string" && value.length > 0) return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+  throw new Error("Jira attachment metadata does not contain a valid ID.");
 }
 
 function sanitizeFilename(value: string): string {

@@ -230,6 +230,92 @@ describe("JiraPlatformClient", () => {
       await rm(outputDir, { recursive: true, force: true });
     }
   });
+
+  it.each(["10", 10])("downloads an explicit attachment with metadata ID %j", async (id) => {
+    const outputDir = await mkdtemp(join(tmpdir(), "atlassian-attachment-id-"));
+    const http = new RecordingHttp();
+    const bytes = new Uint8Array([0, 255, 1, 128]);
+    http.responses.push({ id, filename: "screenshot.png", mimeType: "image/png", size: bytes.length });
+    http.buffers.push(bytes);
+    const client = new JiraPlatformClient(http as never);
+
+    try {
+      const result = await client.downloadAttachments({ attachmentIds: ["10"], outputDir });
+
+      expect(result.attachments).toEqual([{
+        id: "10",
+        originalFilename: "screenshot.png",
+        filename: "screenshot.png",
+        outputPath: join(outputDir, "screenshot.png"),
+        mimeType: "image/png",
+        size: bytes.length,
+      }]);
+      expect(await readFile(result.attachments[0]!.outputPath)).toEqual(Buffer.from(bytes));
+      expect(http.calls).toEqual([
+        { method: "GET", path: "/rest/api/3/attachment/10", query: undefined },
+        { method: "GET_BUFFER", path: "/rest/api/3/attachment/content/10" },
+      ]);
+    } finally {
+      await rm(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes numeric issue attachment IDs before deduplicating them", async () => {
+    const outputDir = await mkdtemp(join(tmpdir(), "atlassian-issue-ids-"));
+    const http = new RecordingHttp();
+    http.responses.push({
+      fields: {
+        attachment: [
+          { id: 10, filename: "first.txt" },
+          { id: "10", filename: "first.txt" },
+          { id: 11, filename: "second.txt" },
+        ],
+      },
+    });
+    http.buffers.push(new Uint8Array([1]), new Uint8Array([2]));
+    const client = new JiraPlatformClient(http as never);
+
+    try {
+      const result = await client.downloadAttachments({ issueIdOrKey: "ABC-1", attachmentIds: ["10"], outputDir });
+
+      expect(result.attachments.map((attachment) => attachment.id)).toEqual(["10", "11"]);
+      expect(http.calls).toEqual([
+        { method: "GET", path: "/rest/api/3/issue/ABC-1", query: { fields: ["attachment"] } },
+        { method: "GET_BUFFER", path: "/rest/api/3/attachment/content/10" },
+        { method: "GET_BUFFER", path: "/rest/api/3/attachment/content/11" },
+      ]);
+    } finally {
+      await rm(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([undefined, null, {}, true, 0, 1.5])("rejects malformed attachment metadata instead of reporting an empty success (%j)", async (id) => {
+    const outputDir = await mkdtemp(join(tmpdir(), "atlassian-invalid-id-"));
+    const http = new RecordingHttp();
+    http.responses.push({ id, filename: "screenshot.png" });
+    const client = new JiraPlatformClient(http as never);
+
+    try {
+      await expect(client.downloadAttachments({ attachmentIds: ["10"], outputDir })).rejects.toThrow("valid ID");
+      expect(http.calls).toEqual([{ method: "GET", path: "/rest/api/3/attachment/10", query: undefined }]);
+    } finally {
+      await rm(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([".", ".."])("rejects directory filenames before fetching content (%s)", async (filename) => {
+    const outputDir = await mkdtemp(join(tmpdir(), "atlassian-directory-name-"));
+    const http = new RecordingHttp();
+    http.responses.push({ id: "10", filename });
+    const client = new JiraPlatformClient(http as never);
+
+    try {
+      await expect(client.downloadAttachments({ attachmentIds: ["10"], outputDir })).rejects.toThrow("outside output directory");
+      expect(http.calls).toEqual([{ method: "GET", path: "/rest/api/3/attachment/10", query: undefined }]);
+    } finally {
+      await rm(outputDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Jira context helpers", () => {
@@ -322,6 +408,23 @@ describe("Jira platform tool registration", () => {
 
     await expect(tool?.execute("call-1", { query: "abc" })).resolves.toMatchObject({ details: { values: [] } });
     expect(jira.listProjects).toHaveBeenCalledWith({ query: "abc", signal: undefined });
+  });
+
+  it("forwards attachment parameters and cancellation and returns download details", async () => {
+    const pi = new FakePi();
+    const params = { attachmentIds: ["10"], outputDir: "./attachments" };
+    const signal = new AbortController().signal;
+    const details = { outputDir: "./attachments", attachments: [{ id: "10", filename: "screenshot.png" }] };
+    const jira = { downloadAttachments: vi.fn(async () => details) };
+
+    registerJiraPlatformTools(pi as never, { jira: jira as never });
+    const tool = pi.tools.find((item) => item.name === "jira_download_attachments")!;
+
+    const result = await tool.execute("call-attachments", params, signal);
+
+    expect(jira.downloadAttachments).toHaveBeenCalledWith({ ...params, signal });
+    expect(result.details).toEqual(details);
+    expect(JSON.parse(result.content[0].text)).toEqual(details);
   });
 
   it("jira_issue with includeContext=true does not throw when context options are omitted", async () => {
