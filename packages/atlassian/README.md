@@ -21,6 +21,7 @@ npx pi-cli plugins install npm:@pi-stef/atlassian
 - [Auth](#auth)
 - [Development CLI](#development-cli)
 - [Jira Context](#jira-context)
+- [Jira Attachments](#jira-attachments)
 - [Endpoint Notes](#endpoint-notes)
 
 ## Natural Language Usage
@@ -158,6 +159,23 @@ Figma enrichment is bounded for Jira latency:
 - Individual Figma failures are isolated; Jira and Confluence context still returns.
 
 The walker does not fetch arbitrary non-Figma external sites by default.
+
+## Jira Attachments
+
+Use `jira_get_issue` with `fields: ["attachment"]` to list an issue's attachment metadata. Then use `jira_download_attachments` with `attachmentIds` to download selected files:
+
+```json
+{
+  "attachmentIds": ["10000"],
+  "outputDir": "./.jira-attachments"
+}
+```
+
+Use `issueIdOrKey` alone to download every attachment on an issue. Without `outputDir`, files go to `.sf-runtime/atlassian/attachments` inside this package.
+
+The tool supports Windows and POSIX output paths. It sanitizes filenames and adds suffixes for duplicate names within a request. Directory filenames such as `.` and `..` are rejected before content is fetched.
+
+Jira metadata can contain numeric or string attachment IDs. Download results return IDs as strings. Missing or invalid metadata IDs cause an error instead of a successful empty result.
 
 ## Endpoint Notes
 
